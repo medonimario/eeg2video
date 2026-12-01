@@ -192,9 +192,9 @@ def evaluate(galleries: list[Gallery], scores: list[np.ndarray], quarter: bool =
     return [g.evaluate(s, quarter) for g, s in zip(galleries, scores, strict=True)]
 
 
-def ridge_scores(data: Data) -> tuple:
-    """Fit sensor-to-centered-video ridge using train-only sufficient statistics."""
-    x = data.features["binned"][data.train].astype(float)
+def ridge_scores(data: Data, feature: str = "binned", alphas: tuple = ALPHAS) -> tuple:
+    """Fit EEG-feature-to-centered-video ridge using train-only sufficient statistics."""
+    x = data.features[feature][data.train].astype(float)
     mean, std = x.mean(0), x.std(0)
     std[std < 1e-10] = 1
     x = (x - mean) / std
@@ -208,8 +208,8 @@ def ridge_scores(data: Data) -> tuple:
     best = -1
     grid = []
     galleries = data.galleries["val"]
-    eval_x = [((data.features["binned"][g.indices] - mean) / std) @ basis for g in galleries]
-    for alpha in ALPHAS:
+    eval_x = [((data.features[feature][g.indices] - mean) / std) @ basis for g in galleries]
+    for alpha in alphas:
         weights = rhs / (np.maximum(d, 0)[:, None] + alpha)
         scores = []
         for g, z in zip(galleries, eval_x, strict=True):

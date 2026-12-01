@@ -16,6 +16,8 @@
   `python -m eeg2video.probe isc`. See README.md for the pinned REVE checkpoint and cluster commands.
 * Stage 3 frozen-head retrieval runs `python -m eeg2video.retrieval --device cuda` or
   `bsub < src/eeg2video/hpc/retrieval.lsf`. See README.md for report outputs and controls.
+* Run the CPU Stage 3 baseline comparison with `bsub < src/eeg2video/hpc/ridge_controls.lsf`
+  or `python -m eeg2video.ridge_control --runs RUN [RUN ...]`.
 * The project uses `pip` for management of packages. This means:
   * To install packages, use `pip install <package-name>`.
   * To run Python scripts, use `python <script-name>.py`.
