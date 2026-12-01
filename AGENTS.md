@@ -14,6 +14,8 @@
   See README.md for the conda setup, pinned model downloads with `hf download`, and LSF job submissions.
 * Stage 2 runs `python -m eeg2video.probe extract`, then `python -m eeg2video.probe ridge` and
   `python -m eeg2video.probe isc`. See README.md for the pinned REVE checkpoint and cluster commands.
+* Stage 3 frozen-head retrieval runs `python -m eeg2video.retrieval --device cuda` or
+  `bsub < src/eeg2video/hpc/retrieval.lsf`. See README.md for report outputs and controls.
 * The project uses `pip` for management of packages. This means:
   * To install packages, use `pip install <package-name>`.
   * To run Python scripts, use `python <script-name>.py`.

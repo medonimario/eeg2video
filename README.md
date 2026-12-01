@@ -106,21 +106,15 @@ hf download brain-bzh/reve-base config.json configuration_reve.py modeling_reve.
   --revision 33841986f6cc1438d9dcdbca5a2137d60f6007d9
 ```
 
-On the cluster, export the following in the submission shell with the venv active and the cluster .env loaded. Submit one sequential GPU job. After extraction succeeds, the two CPU steps can run independently. These LSF commands assume the Stage 1 queues and shared paths. Each step publishes its directory on successful completion. Retry a failed step on its own.
+Stage 1 downloaded V-JEPA-2 and the REVE electrode-position bank. Stage 2 adds the REVE-base EEG encoder once. If its pinned snapshot is already cached, the Hub reuses the files. Both jobs run offline and load the repository-local cluster `.env`.
+
+Copy `ridge.lsf` and `isc.lsf` into `src/eeg2video/hpc/` on the cluster. From the checkout root, submit the ridge job first. It extracts shared features on one GPU, skips extraction if the completed feature cache exists, and fits the ridge probes in the same allocation. After it succeeds, submit the CPU job for the ISC comparison.
 
 ```bash
-export HF_HUB_OFFLINE=1 HF_MODULES_CACHE="$HF_HUB_CACHE/python-modules"
-export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}" MPLBACKEND=Agg
-export OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2
 mkdir -p outputs errors
-bsub -J reve_probe -q gpuv100 -gpu "num=1:mode=exclusive_process" -n 2 -W 03:00 \
-  -R "span[hosts=1] rusage[mem=8GB]" -o outputs/reve_%J.out -e errors/reve_%J.err \
-  "$VIRTUAL_ENV/bin/python" -m eeg2video.probe extract --batch-size 16
-# Submit after the extraction job has succeeded
-for step in ridge isc; do
-  bsub -J "probe_$step" -n 2 -W 02:00 -R "span[hosts=1] rusage[mem=6GB]" \
-    -o "outputs/${step}_%J.out" -e "errors/${step}_%J.err" "$VIRTUAL_ENV/bin/python" -m eeg2video.probe "$step"
-done
+bsub < src/eeg2video/hpc/ridge.lsf
+# After the first job succeeds
+bsub < src/eeg2video/hpc/isc.lsf
 ```
 
 Outputs are under `$STAGE1_DIR/stage2/seed-42/`. Supply the same `--split NAME` to each step for another Stage 1 partition. The default uses train and validation viewers on the six development films. Test viewers and reserved films stay available for later evaluation.
@@ -130,3 +124,28 @@ Outputs are under `$STAGE1_DIR/stage2/seed-42/`. Supply the same `--split NAME` 
 * **isc/** compares two similarity curves per film on validation viewers. CorrCA uses all matching training pairs, raw cached µV demeaned within each window, and 10% within-covariance shrinkage. For each validation window, average pairwise Pearson correlations of projected EEG separately for components 1–3. Average pairwise REVE cosines for the same viewers after subtracting each viewer’s mean embedding over their eligible development windows. This centering uses the whole validation viewer record for a descriptive ISC analysis only. All available viewer pairs, including co-viewing partners, contribute. `windows.csv` gives the raw curves, timestamps, viewer and pair counts, so peaks can be located with their coverage. `isc.png` overlays standardized cosine and component 1 for each film. `agreement.csv` gives one Pearson correlation per film and component, with an exploratory one-sided circular-shift reference preserving the two-second grid and requiring at least 80% overlap. Treat component 1 as the primary comparison. A correlation describes common fluctuations and can reflect shared audio or visual responses.
 
 **Stage decision.** Read the validation differences for each target against binned EEG, random REVE and the shifted control, then inspect consistency across viewers and films. An advantage over random REVE supports a contribution from pretrained weights. An advantage over binned EEG supports using the encoder for that target. The ISC comparison addresses shared responses separately. This first run measures familiar-film visual probing before contrastive training.
+
+## Stage 3 · Single-viewer retrieval within familiar films
+
+From the repository root, copy `src/eeg2video/hpc/retrieval.lsf` into the same location on the cluster and submit one sequential GPU job. The cluster checkout needs the Stage 3 Python modules. Use the existing environment, cluster `.env`, verified Stage 1 galleries and completed Stage 2 feature cache. The run reads the cached pretrained, random and binned EEG matrices and the V-JEPA-2 target matrices offline. Test viewers and reserved films stay out of training and model selection.
+
+```bash
+mkdir -p outputs errors
+bsub < src/eeg2video/hpc/retrieval.lsf
+```
+
+The Python entry point is `python -m eeg2video.retrieval --split seed-42 --run frozen-heads --device cuda`. The LSF wrapper supplies a fresh run name for every submission. After success, copy the **entire report directory** from `$STAGE1_DIR/stage3/seed-42/frozen-heads-JOBID/report/`. The adjacent `step-*.pt` files contain the projection heads, learned logit scale and training visual mean. Retain them on the cluster for subsequent evaluation. A completed report ends with `result.json`.
+
+| Copied file | What it shows |
+|---|---|
+| `findings.md`, `config.json`, `result.json` | Portable reading guide, input fingerprints, hyperparameters, preflight checks, selected step and circular-shift reference |
+| `learning_curves.png`, `history.csv` | Train and validation soft-target loss, within-film top-1 and top-5 accuracy from initialization onward, plus learning rate and logged optimizer diagnostics |
+| `validation_by_film.png`, `summary.csv`, `per_film.csv` | Full-film and same-quarter retrieval for trained heads, binned EEG ridge and the untrained random floor. Includes applicable gallery sizes, uniform chance, hit counts and ranks |
+| `query_ranks.csv`, `paired_differences.csv` | Actual and predicted moment, exact rank per validation query, and paired top-1 gains with 2,000 acquisition-group bootstrap intervals |
+| `ridge_grid.csv`, `timing_null.csv`, `shift_draws.csv` | Baseline selection and structured timing controls, including the null distribution after maximizing across the eligible head checkpoints |
+
+**Reference settings.** Each normalized 512-D output is computed by a trainable EEG or visual projection. The EEG path is linear 512→512, residual GELU/linear/dropout (0.5), then LayerNorm and L2 normalization. The visual path subtracts one global 1,408-D mean over unique training moments, applies a 1,408→512 linear layer and L2-normalizes. The symmetric contrastive objective mixes the exact match and centered frozen teacher distribution equally at teacher temperature 0.05. Student logit scale starts at 1/0.07 and is capped at 100. Single-precision Adam uses zero weight decay, batch 64, gradient-norm cap 1, and 4,400 updates. The reference epoch is 11 updates; LR warms up over five such epochs to 0.0001 and follows a cosine decay to 0.000001. Save every 275 updates and at the final update. These settings follow the paper’s pretrained run. [Figure 1 and Appendix B](https://arxiv.org/html/2610.09287v1)
+
+**Study-specific choices.** Freeze both encoders and train only the two heads. Balance the six films within each batch, sample distinct moments without replacement, then draw one eligible training viewer-window for each. On the nonoverlapping grid this excludes all off-diagonal same-film matches closer than two seconds. Use identical deterministic monitoring batches at each evaluation, 16 per role, with dropout disabled. Every 55 updates evaluate top-1 and top-5 on the complete within-film galleries for both roles. Select the earliest saved trained checkpoint attaining the highest validation macro top-1. The quarter diagnostic restricts alternatives to the same quarter of the film; the model receives no timestamp.
+
+The ridge baseline fits training-standardized 64-channel × eight-bin EEG features to the same centered visual targets, including an intercept. Select its penalty from the Stage 2 grid by validation within-film top-1. The untrained floor uses frozen random-REVE features and freshly initialized projection heads. For each of 2,000 timing draws, shift labels by one shared circular offset per film (between a quarter and three-quarters of its timeline), keeping rankings fixed. The head-model null repeats checkpoint selection for each draw. Bootstrap differences describe validation-group variability on these fixed films after tuning. Scores weight windows within viewer, then viewers within acquisition group, then groups and films equally.
