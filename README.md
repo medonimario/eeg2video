@@ -4,15 +4,18 @@ Stage 0 audits the engagement dataset. Stage 1 prepares aligned EEG, visual and 
 
 ## Set up a fresh cluster checkout
 
-Run these commands from the cloned repository on a host with network access. Use a conda installation and shared filesystem accessible from the compute nodes.
+Run these commands from the cloned repository on a host with network access. Use Python 3.11 and a virtual environment on a writable shared volume accessible from the compute nodes. Replace the example venv path below with your own. If the environment already exists, activate it and skip creation.
 
 ```bash
-conda create -n eeg2video python=3.11 pip -y
-conda activate eeg2video
-python -m pip install -r requirements.txt
-python -m pip install --no-deps -e .
+python3.11 -m venv /shared/project/venvs/eeg2video
+source /shared/project/venvs/eeg2video/bin/activate
+python -m pip install --no-cache-dir -r requirements.txt
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONDONTWRITEBYTECODE=1
 cp .env.example .env
 ```
+
+The two exports let Python run directly from the checkout. Repeat them from the repository root in each new interactive shell. The LSF wrappers set them automatically.
 
 Edit the four paths in `.env` for the cluster before submitting. The EEG root contains `solo_condition/` and `together_condition/`. The stimulus root contains `counterbalance_a/` and `counterbalance_b/`, including their configuration CSVs and MP4s. Point `STAGE1_DIR` and `HF_HUB_CACHE` at two writable directories on the shared data volume, for example `/shared/project/stage1` and `/shared/project/model-weights`. Every CPU and GPU job can then reuse the same files. Each host has its own ignored `.env`. The Python environment can be checked with `python -m pip check`. To run the tests, install `requirements_dev.txt` and run `pytest tests/`.
 
@@ -24,10 +27,15 @@ On the login node, export the settings from the edited `.env` so the `hf` comman
 set -a
 . ./.env
 set +a
+unset HF_HUB_OFFLINE
+export HF_XET_CACHE="${HF_HUB_CACHE:?Set HF_HUB_CACHE in .env}/xet"
 hf download brain-bzh/reve-positions config.json model.safetensors --revision befa5b57a455b77cf302daf610c2e9ed8140bace
 hf download facebook/vjepa2-vitg-fpc64-384 config.json model.safetensors --revision 12ca91694b230e0d4b5b0078af6f4ae1d51e933d
-export HF_HUB_OFFLINE=1
 ```
+
+If sourcing `.env` fails, create it from `.env.example` and edit its paths before downloading. If `hf` reports a missing Python module at startup, reinstall the requirements with dependency resolution enabled and run `python -m pip check`.
+
+For a cluster without Hub access, run the two downloads on a connected machine with `HF_HUB_CACHE` set to a dedicated local directory. Copy both complete `models--*` directories into the cluster's `HF_HUB_CACHE` with `rsync -a` to preserve the snapshot symlinks and their blobs. After both downloads or transfers succeed, run `export HF_HUB_OFFLINE=1` in the cluster submission shell.
 
 ## Run Stage 1 on LSF
 
@@ -38,11 +46,11 @@ mkdir -p outputs errors
 bsub < src/eeg2video/hpc/prepare.lsf
 ```
 
-After the CPU job succeeds, submit the eight-film GPU array. The wrapper requests the prior project's `gpuv100` queue and one GPU per film. When all eight jobs finish, run the final verification on a CPU node with access to the original data.
+After the CPU job succeeds, submit the sequential GPU job. One V100 processes films 3–10 in order. The three-hour limit covers the whole job. Resubmitting skips films with a published model.json. When all eight films finish, run the final verification on a CPU node with access to the original data.
 
 ```bash
 bsub < src/eeg2video/hpc/vision.lsf
-# After the array completes, on the CPU node
+# After the job completes, on the CPU node
 python -m eeg2video.verify
 ```
 
@@ -80,3 +88,45 @@ python -m eeg2video.verify
 ```
 
 The final check verifies signal and feature fingerprints, every EEG-window-to-target join, two group partitions, and the indices and contents of all embedding galleries. It also rebuilds one EEG interval per film from its source and checks the on-screen frame against its cached luminance.
+
+## Stage 2 · Frozen EEG probes and intersubject similarity
+
+Use the verified Stage 1 cache and the existing Python 3.11 venv. From the checkout root, activate the venv and run the following on a download-capable host. An offline cluster can receive the complete pinned model cache entry with the same transfer procedure as Stage 1. REVE-base adds about 277 MB. Its two Python files implement the encoder and configuration.
+
+```bash
+source /work3/s204684/Thesis/eeg2video/bin/activate
+python -m pip install --no-cache-dir -r requirements.txt
+set -a
+. ./.env
+set +a
+export HF_XET_CACHE="${HF_HUB_CACHE:?Set HF_HUB_CACHE in .env}/xet"
+export HF_MODULES_CACHE="$HF_HUB_CACHE/python-modules"
+unset HF_HUB_OFFLINE
+hf download brain-bzh/reve-base config.json configuration_reve.py modeling_reve.py model.safetensors \
+  --revision 33841986f6cc1438d9dcdbca5a2137d60f6007d9
+```
+
+On the cluster, export the following in the submission shell with the venv active and the cluster .env loaded. Submit one sequential GPU job. After extraction succeeds, the two CPU steps can run independently. These LSF commands assume the Stage 1 queues and shared paths. Each step publishes its directory on successful completion. Retry a failed step on its own.
+
+```bash
+export HF_HUB_OFFLINE=1 HF_MODULES_CACHE="$HF_HUB_CACHE/python-modules"
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}" MPLBACKEND=Agg
+export OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2
+mkdir -p outputs errors
+bsub -J reve_probe -q gpuv100 -gpu "num=1:mode=exclusive_process" -n 2 -W 03:00 \
+  -R "span[hosts=1] rusage[mem=8GB]" -o outputs/reve_%J.out -e errors/reve_%J.err \
+  "$VIRTUAL_ENV/bin/python" -m eeg2video.probe extract --batch-size 16
+# Submit after the extraction job has succeeded
+for step in ridge isc; do
+  bsub -J "probe_$step" -n 2 -W 02:00 -R "span[hosts=1] rusage[mem=6GB]" \
+    -o "outputs/${step}_%J.out" -e "errors/${step}_%J.err" "$VIRTUAL_ENV/bin/python" -m eeg2video.probe "$step"
+done
+```
+
+Outputs are under `$STAGE1_DIR/stage2/seed-42/`. Supply the same `--split NAME` to each step for another Stage 1 partition. The default uses train and validation viewers on the six development films. Test viewers and reserved films stay available for later evaluation.
+
+* **features/** holds one keyed row per eligible viewer-window and three 512-dimensional feature matrices. The pretrained and seed-42 random encoders share the released REVE-base architecture and the same Stage 1 normalization and electrode positions. Both run frozen. The readout averages the 64 electrode × 2 patch tokens. With the released 200-sample patch and 20-sample overlap, the two complete patches span samples 0–379 of the 400-sample normalized window. The direct EEG baseline averages eight successive 250 ms bins on each channel. [Pinned model source](https://huggingface.co/brain-bzh/reve-base/tree/33841986f6cc1438d9dcdbca5a2137d60f6007d9)
+* **ridge/** predicts raw onset luminance, contrast and motion with an intercept and training-standardized features. A cubic normalized-movie-time baseline measures predictable trends. For each model and target, six ridge penalties compete on validation Pearson correlation, calculated within each viewer and film, averaged across viewers then equally across films. Inspect `probe.png`, `summary.csv` and the viewer-level `scores.csv`. In `paired_differences.csv` positive values favor pretrained REVE. Intervals use 2,000 paired solo/dyad group bootstraps across the fixed films. They are descriptive validation intervals after penalty selection. The shifted comparison scores the same predictions against one reproducible circular target shift per film.
+* **isc/** compares two similarity curves per film on validation viewers. CorrCA uses all matching training pairs, raw cached µV demeaned within each window, and 10% within-covariance shrinkage. For each validation window, average pairwise Pearson correlations of projected EEG separately for components 1–3. Average pairwise REVE cosines for the same viewers after subtracting each viewer’s mean embedding over their eligible development windows. This centering uses the whole validation viewer record for a descriptive ISC analysis only. All available viewer pairs, including co-viewing partners, contribute. `windows.csv` gives the raw curves, timestamps, viewer and pair counts, so peaks can be located with their coverage. `isc.png` overlays standardized cosine and component 1 for each film. `agreement.csv` gives one Pearson correlation per film and component, with an exploratory one-sided circular-shift reference preserving the two-second grid and requiring at least 80% overlap. Treat component 1 as the primary comparison. A correlation describes common fluctuations and can reflect shared audio or visual responses.
+
+**Stage decision.** Read the validation differences for each target against binned EEG, random REVE and the shifted control, then inspect consistency across viewers and films. An advantage over random REVE supports a contribution from pretrained weights. An advantage over binned EEG supports using the encoder for that target. The ISC comparison addresses shared responses separately. This first run measures familiar-film visual probing before contrastive training.

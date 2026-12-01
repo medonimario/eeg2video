@@ -12,6 +12,8 @@
   `python -m eeg2video.vision --film 3 --device cuda` and `python -m eeg2video.verify`.
   Run a second partition with seed 43 for the leakage check. Use `--base-only` to verify before GPU extraction.
   See README.md for the conda setup, pinned model downloads with `hf download`, and LSF job submissions.
+* Stage 2 runs `python -m eeg2video.probe extract`, then `python -m eeg2video.probe ridge` and
+  `python -m eeg2video.probe isc`. See README.md for the pinned REVE checkpoint and cluster commands.
 * The project uses `pip` for management of packages. This means:
   * To install packages, use `pip install <package-name>`.
   * To run Python scripts, use `python <script-name>.py`.
