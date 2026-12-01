@@ -6,12 +6,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 
-def make_figures(
-    report: Path, history: list[dict], summary: list[dict], byfilm: list[dict], best: int, status: dict
-) -> None:
-    """Plot matched training and validation measurements plus validation baseline comparisons."""
+def learning_curves(report: Path, history: list[dict], best: int, chance: dict) -> None:
+    """Plot contrastive loss and retrieval accuracy for both roles."""
     fig, axes = plt.subplots(1, 3, figsize=(13, 4), layout="constrained")
-    chance = summary[0]
     for ax, metric, title in zip(
         axes, ("loss", "top1", "top5"), ("Soft-target loss", "Within-film top-1", "Within-film top-5"), strict=True
     ):
@@ -29,6 +26,13 @@ def make_figures(
     axes[-1].legend(fontsize=8)
     fig.savefig(report / "learning_curves.png", dpi=170)
     plt.close(fig)
+
+
+def make_figures(
+    report: Path, history: list[dict], summary: list[dict], byfilm: list[dict], best: int, status: dict
+) -> None:
+    """Plot matched training and validation measurements plus validation baseline comparisons."""
+    learning_curves(report, history, best, summary[0])
     fig, axes = plt.subplots(2, 1, figsize=(9, 7), layout="constrained")
     for ax, gallery in zip(axes, ("full", "quarter"), strict=True):
         for i, (model, color) in enumerate(

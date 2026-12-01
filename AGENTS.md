@@ -18,6 +18,8 @@
   `bsub < src/eeg2video/hpc/retrieval.lsf`. See README.md for report outputs and controls.
 * Run the CPU Stage 3 baseline comparison with `bsub < src/eeg2video/hpc/ridge_controls.lsf`
   or `python -m eeg2video.ridge_control --runs RUN [RUN ...]`.
+* Tier A fine-tuning runs `python -m eeg2video.finetune` or `bsub < src/eeg2video/hpc/finetune_a.lsf`.
+  The Linux LSF wrapper uses `flock` to serialize resumptions. See README.md for checkpoints and outputs.
 * The project uses `pip` for management of packages. This means:
   * To install packages, use `pip install <package-name>`.
   * To run Python scripts, use `python <script-name>.py`.

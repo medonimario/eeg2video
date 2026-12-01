@@ -155,3 +155,25 @@ The ridge baseline fits training-standardized 64-channel × eight-bin EEG featur
 Submit `bsub < src/eeg2video/hpc/ridge_controls.lsf` from the cluster checkout root after copying the wrapper. It compares both completed training seeds on split 42 with two linear readouts, one using the exact frozen REVE vectors supplied to the contrastive heads and one using binned EEG. Both use the same training-only predictor scaling, centered visual targets, cosine ranking and original ridge grid extended through 100,000 and 1,000,000. Select each penalty by full-film validation top-1 and reuse it for the quarter gallery. The two saved contrastive runs supply their original query ranks.
 
 Copy `$STAGE1_DIR/stage3/seed-42/ridge-controls-JOBID/report/` after success. Read `result.json` for selected penalties and `paired_differences.csv` for top-1 gains in proportion units with 95% paired validation-group bootstrap intervals. The pretrained-REVE ridge comparison measures the combined effect of the contrastively trained nonlinear EEG head and learned video projection relative to linear regression. The grid and per-film tables provide the underlying scores.
+
+## Fine-tuning REVE · generalization tiers
+
+| Tier | Who and what is held out | Evaluation question |
+|---|---|---|
+| A · Familiar moments, new viewers (implemented) | Seed-42 acquisition groups; the same moments of films 3, 4, 5, 7, 8 and 10 occur across roles. | Does training the EEG encoder improve the frozen-head benchmark for new viewers? |
+| B · New moments in familiar films | Hold out contiguous movie-time blocks across **all** viewers, with guard intervals for signal and target support. Start with familiar viewers. | Can the model retrieve intervals absent from training inside a known film? |
+| C · New film, familiar viewers | Train on the six development titles, validate film transfer on film 6, evaluate film 9 with viewers represented in training. | Can the locked model rank moments inside a completely new film? |
+| D · New film and new viewers | Apply the Tier C checkpoint to reserved viewers on the reserved film, using its fixed training statistics and projections. | Does zero-shot transfer survive both changes at once? |
+
+**Tier A.** The default run uses the exact Stage 3 training/validation assignments (49/14 viewers, 24,848/7,154 windows). Seed 42 initializes fresh projection heads and reproduces the matched sampler. Initialize REVE from the released checkpoint and backpropagate through the entire encoder. Inputs are the Stage 1 EEG windows with the original split-specific clipping and within-window normalization. The frozen V-JEPA-2 gallery, training visual mean, soft-target objective, dropout, batch 64 and 4,400-step schedule follow the frozen run. The two Adam groups have peak rates of 0.0001 for the heads and **0.00001 for REVE**, a conservative choice for adapting pretrained weights. Encoder activation checkpointing in groups of four windows retains all 64 candidates in one loss.
+
+**Cluster run.** Copy `src/eeg2video/hpc/finetune_a.lsf` into the cluster checkout. The job uses the existing venv and shared offline REVE-base checkpoint, the Stage 1 cache, Stage 2 feature metadata and the saved seed-42 frozen run `frozen-heads-30513254/report/`. Submit from the checkout root.
+
+```bash
+mkdir -p outputs errors
+bsub < src/eeg2video/hpc/finetune_a.lsf
+```
+
+The wrapper requests one V100 and 12 hours. Actual runtime depends on the node. Training state (model, optimizer, random generators and sampler) is saved atomically every 55 updates on the shared data volume. For an interrupted job, submit `RESUME_RUN=tier-a-ORIGINAL_JOBID bsub < src/eeg2video/hpc/finetune_a.lsf`. Resubmission uses the same run directory. Best-so-far selection checkpoints and the latest recovery checkpoint live outside the copy-back report; allow several GB for them. The normalized EEG windows occupy about 3.3 GB of host RAM.
+
+**Copy back** `$STAGE1_DIR/finetune/tier-a/seed-42/tier-a-JOBID/report/` when `result.json` appears. Start with `findings.md`, `learning_curves.png`, `validation_by_film.png` and `paired_differences.csv`. Every 275 updates (and at the final update), evaluate all validation queries and both roles' fixed loss batches. Training accuracy uses a fixed sample of up to four windows per training recording to limit encoder passes. The full-film validation checkpoint rule matches the frozen run. The report compares selected full-film and same-quarter ranks with the original matched frozen predictions and the tuned binned-EEG ridge (alpha 100,000), including paired group-bootstrap intervals and a checkpoint-adjusted circular null. Test viewers remain reserved until model selection is complete. A consistent validation gain over the frozen heads is the reason to carry fine-tuning forward.
