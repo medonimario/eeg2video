@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+from time import perf_counter
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -18,6 +19,7 @@ from .retrieval import Data, Heads, Sampler, evaluate, head_scores, lr_at, objec
 from .retrieval_metrics import Gallery, macro, paired_interval
 from .retrieval_report import learning_curves
 from .ridge_control import aligned_results
+from .tracking import log_result, log_step, track
 
 
 def load_windows(root: Path, split: str, data: Data) -> torch.Tensor:
@@ -124,6 +126,15 @@ def fit(root: Path, args: argparse.Namespace) -> Path:
             return report
     else:
         cfg.write_text(json.dumps(config, indent=2))
+    with track(run, "tier-a", config, args.resume) as tracker:
+        train_run(root, args, data, frozen, run, tracker)
+        log_result(tracker, report)
+    return report
+
+
+def train_run(root: Path, args: argparse.Namespace, data: Data, frozen: dict, run: Path, tracker) -> None:
+    """Train and measure throughput on the execution host."""
+    report = run / "report"
     windows = load_windows(root, args.split, data)
     positions = torch.from_numpy(np.load(root / "base" / "positions.npy")).to(args.device)
     encoder = AutoModel.from_pretrained(
@@ -166,7 +177,12 @@ def fit(root: Path, args: argparse.Namespace) -> Path:
             state["null_max"],
         )
         del state
+    timing_path = report / "timing.json"
+    timing = json.loads(timing_path.read_text()) if args.resume and timing_path.exists() else {}
+    block_start = perf_counter()
+    first_update = max(1, start)
     for step in range(start, args.steps + 1):
+        metrics = {}
         if step:
             encoder.train()
             heads.train()
@@ -183,7 +199,15 @@ def fit(root: Path, args: argparse.Namespace) -> Path:
             )
             opt.step()
         evaluate_now = step % 275 == 0 or step == args.steps
+        if step and (step % 10 == 0 or step % 55 == 0 or evaluate_now):
+            metrics.update(
+                update_loss=loss.item(),
+                gradient_norm=grad.item(),
+                head_lr=opt.param_groups[0]["lr"],
+                backbone_lr=opt.param_groups[1]["lr"],
+            )
         if evaluate_now:
+            evaluation_start = perf_counter()
             encoder.eval()
             heads.eval()
             entry = dict(
@@ -210,6 +234,8 @@ def fit(root: Path, args: argparse.Namespace) -> Path:
                         entry[f"{role}_{metric}"] = macro(results, metric)
             if not np.isfinite(entry["val_loss"] + entry["train_loss"]):
                 raise ValueError(f"Nonfinite monitoring loss at step {step}")
+            timing["eval_seconds"] = perf_counter() - evaluation_start
+            metrics.update(entry)
             history.append(entry)
             if step:
                 shifted = shifted_macro(monitored["val"], results, offsets)
@@ -244,6 +270,31 @@ def fit(root: Path, args: argparse.Namespace) -> Path:
                     device_rng=torch.cuda.get_rng_state() if args.device == "cuda" else None,
                 ),
             )
+        if step == 0:
+            timing_path.write_text(json.dumps(timing, indent=2))
+            block_start = perf_counter()
+        elif step % 55 == 0 or evaluate_now:
+            elapsed = perf_counter() - block_start
+            if evaluate_now:
+                elapsed -= timing["eval_seconds"]
+            seconds_per_step = elapsed / (step - first_update + 1)
+            remaining_evals = max(0, (args.steps + 274) // 275 - step // 275) if step < args.steps else 0
+            timing.update(step=step, seconds_per_step=seconds_per_step)
+            if "eval_seconds" in timing:
+                timing["remaining_training_hours"] = (
+                    (args.steps - step) * seconds_per_step + remaining_evals * timing["eval_seconds"]
+                ) / 3600
+                print(
+                    f"Step {step}: {seconds_per_step:.2f} s/update including checkpoint I/O; "
+                    f"estimated {timing['remaining_training_hours']:.2f} training hours remaining",
+                    flush=True,
+                )
+            metrics.update({f"timing/{k}": v for k, v in timing.items() if k != "step"})
+            timing_path.write_text(json.dumps(timing, indent=2))
+            block_start = perf_counter()
+            first_update = step + 1
+        if metrics:
+            log_step(tracker, step, metrics)
     write_rows(report / "history.csv", history)
     state = torch.load(run / f"best-{best_step}.pt", map_location="cpu", weights_only=True)
     heads.load_state_dict(state["heads"])
@@ -258,7 +309,6 @@ def fit(root: Path, args: argparse.Namespace) -> Path:
             features[batch] = encode_batch(encoder, windows, batch, positions, args.microbatch)
         scores = head_scores(heads, features, data.video, monitored["val"])
     results_report(data, scores, frozen, history, best_step, offsets, null_max, report, args.seed)
-    return report
 
 
 def results_report(

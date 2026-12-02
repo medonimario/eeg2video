@@ -177,3 +177,44 @@ bsub < src/eeg2video/hpc/finetune_a.lsf
 The wrapper requests one V100 and 12 hours. Actual runtime depends on the node. Training state (model, optimizer, random generators and sampler) is saved atomically every 55 updates on the shared data volume. For an interrupted job, submit `RESUME_RUN=tier-a-ORIGINAL_JOBID bsub < src/eeg2video/hpc/finetune_a.lsf`. Resubmission uses the same run directory. Best-so-far selection checkpoints and the latest recovery checkpoint live outside the copy-back report; allow several GB for them. The normalized EEG windows occupy about 3.3 GB of host RAM.
 
 **Copy back** `$STAGE1_DIR/finetune/tier-a/seed-42/tier-a-JOBID/report/` when `result.json` appears. Start with `findings.md`, `learning_curves.png`, `validation_by_film.png` and `paired_differences.csv`. Every 275 updates (and at the final update), evaluate all validation queries and both roles' fixed loss batches. Training accuracy uses a fixed sample of up to four windows per training recording to limit encoder passes. The full-film validation checkpoint rule matches the frozen run. The report compares selected full-film and same-quarter ranks with the original matched frozen predictions and the tuned binned-EEG ridge (alpha 100,000), including paired group-bootstrap intervals and a checkpoint-adjusted circular null. Test viewers remain reserved until model selection is complete. A consistent validation gain over the frozen heads is the reason to carry fine-tuning forward.
+
+### Live tracking on the cluster with Weights & Biases
+
+The frozen-head and Tier A jobs support W&B. Choose the same project and entity to compare runs across seeds and learning rates. The existing LSF scripts already export the repository-local `.env` to Python. Tracking defaults to `disabled`. A process that already started uses the code and settings loaded when it launched.
+
+1. On a network-enabled **cluster login node**, update the checkout, activate the same venv used by LSF, install the updated requirements, and authenticate interactively once under your cluster account. Paste your W&B API key at the prompt. Login-node authentication is available to jobs that share your home directory.
+
+   ```bash
+   source /work3/s204684/Thesis/eeg2video/bin/activate
+   python -m pip install --no-cache-dir -r requirements.txt
+   wandb login --verify
+   ```
+
+2. Add these settings to the **cluster checkout’s ignored `.env`**, alongside the existing data paths. Substitute the W&B account or team slug that owns the project. The run files default to a directory beside the model checkpoints on shared storage. Optionally set `WANDB_DIR` to another writable shared directory. Keep the API key in the login credential store.
+
+   ```bash
+   WANDB_MODE=online
+   WANDB_ENTITY=your-account-or-team
+   WANDB_PROJECT=eeg2video
+   ```
+
+3. Submit the regular job. On a compute node with W&B access, the LSF output prints the dashboard URL. The separate `HF_HUB_OFFLINE=1` setting keeps the model loader on the local checkpoint cache.
+
+   ```bash
+   mkdir -p outputs errors
+   bsub < src/eeg2video/hpc/finetune_a.lsf
+   # Replace JOBID with the submitted job number
+   tail -f outputs/finetune_a_JOBID.out
+   ```
+
+   In the project workspace, overlay runs by `optimizer_step` and compare `val_top1`, `val_top5`, `val_loss` and `train_loss`. Group by job type and split; filter by seed and backbone learning rate. Tier A logs update loss, gradient norm and both learning rates every 10 updates, plus checkpoint boundaries. Validation metrics arrive at step 0, every 275 updates and the final step. Frozen-head evaluation logs follow its usual 55-update cadence. The run summary contains full-film and same-quarter endpoint metrics. Training accuracy uses the monitoring subset for Tier A and all training queries for the frozen-head job.
+
+**Compute node without outbound access.** Set `WANDB_MODE=offline` in the cluster `.env` before submission. The job prints the exact `offline-run-...` directory. When the job finishes, use a network-enabled node with access to that directory, activate the venv, log in, and upload it:
+
+```bash
+WANDB_MODE=online wandb sync /actual/shared/path/wandb/offline-run-TIMESTAMP-ID
+```
+
+Online Tier A resumptions reuse a run ID stored in the experiment directory. Offline resumptions write a separate offline segment per allocation. Sync each printed directory and use the shared `experiment_id` and optimizer-step axis to compare segments. For managed W&B deployments use your organization's `WANDB_BASE_URL` for both login and training.
+
+**Tier A runtime.** The 12-hour LSF request is a wall-time limit. There are 4,400 updates of 64 windows (281,600 training-window presentations), 17 monitoring passes including initialization, and a final selected-checkpoint scoring pass. Each second per optimizer update corresponds to about 1.22 hours across the training schedule. For example, 5 seconds/update gives 6.1 hours of updates, plus evaluation and final scoring. At update 55 the job prints the first measured ETA and writes `report/timing.json`. It refreshes every 55 updates, combining the latest block's seconds/update (including shared checkpoint writes) with the latest measured evaluation time. W&B shows `timing/remaining_training_hours` when enabled. The estimate excludes queue time, completed setup and final scoring. A resumed allocation updates the estimate from its own throughput.

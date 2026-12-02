@@ -16,6 +16,7 @@ from .audit import write_rows
 from .cache import VISION_REV, env_path, file_hash, read_rows
 from .probe import ALPHAS, REV, input_hashes
 from .retrieval_metrics import Gallery, macro, paired_interval
+from .tracking import log_result, log_step, track
 
 
 class Data:
@@ -260,7 +261,7 @@ def shifted_macro(galleries: list[Gallery], results: list[dict], offsets: list[n
     return np.mean([g.shifts(r["winners"], off) for g, r, off in zip(galleries, results, offsets, strict=True)], axis=0)
 
 
-def train(data: Data, args: argparse.Namespace, run: Path, offsets: list[np.ndarray]) -> tuple:
+def train(data: Data, args: argparse.Namespace, run: Path, offsets: list[np.ndarray], tracker=None) -> tuple:
     """Optimize projection heads and select a checkpoint using validation within-film top-1."""
     samplers = {role: Sampler(g, args.batch_size, args.seed + i) for i, (role, g) in enumerate(data.galleries.items())}
     fixed = {role: [sampler.draw() for _ in range(16)] for role, sampler in samplers.items()}
@@ -321,6 +322,7 @@ def train(data: Data, args: argparse.Namespace, run: Path, offsets: list[np.ndar
                     chosen = ckpt
         if not np.isfinite(entry["val_loss"] + entry["train_loss"]):
             raise ValueError("Nonfinite contrastive loss")
+        log_step(tracker, step, entry)
         history.append(entry)
         write_rows(run / "report" / "history.csv", history)
         print(f"Step {step}: validation top-1 {entry['val_top1']:.2%}, loss {entry['val_loss']:.4f}", flush=True)
@@ -331,8 +333,6 @@ def train(data: Data, args: argparse.Namespace, run: Path, offsets: list[np.ndar
 
 def run_milestone(root: Path, args: argparse.Namespace) -> Path:
     """Run the validation milestone and publish compact metrics next to the model checkpoints."""
-    from .retrieval_report import make_figures
-
     if args.steps < 1 or args.eval_every < 1:
         raise ValueError("Steps and evaluation interval must be positive")
     data = Data(root, args.split, args.device)
@@ -377,7 +377,19 @@ def run_milestone(root: Path, args: argparse.Namespace) -> Path:
         role_groups={role: len({r["group"] for r in data.rows if r["role"] == role}) for role in ("train", "val")},
     )
     (report / "config.json").write_text(json.dumps(config, indent=2))
-    model, best, history, null_max, checks = train(data, args, run, offsets)
+    with track(run, "frozen-heads", config) as tracker:
+        complete_run(data, args, run, offsets, tracker)
+        log_result(tracker, report)
+    return report
+
+
+def complete_run(data: Data, args: argparse.Namespace, run: Path, offsets: list[np.ndarray], tracker) -> None:
+    """Train frozen heads and export the validation comparisons."""
+    from .retrieval_report import make_figures
+
+    report = run / "report"
+    g = data.galleries["val"]
+    model, best, history, null_max, checks = train(data, args, run, offsets, tracker)
     trained = head_scores(model, data.eeg, data.video, g)
     torch.manual_seed(args.seed)
     floor = head_scores(
@@ -466,7 +478,6 @@ def run_milestone(root: Path, args: argparse.Namespace) -> Path:
     make_figures(report, history, summary, byfilm, best, status)
     (report / "result.json").write_text(json.dumps(status, indent=2))
     print(f"Copy the completed validation report from {report}", flush=True)
-    return report
 
 
 def main() -> None:
