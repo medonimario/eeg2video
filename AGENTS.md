@@ -22,6 +22,8 @@
   The Linux LSF wrapper uses `flock` to serialize resumptions. See README.md for checkpoints and outputs.
 * Generate matched validation embedding maps with `python -m eeg2video.embedding_maps --tier-a RUN`
   or `TIER_A_RUN=RUN bsub < src/eeg2video/hpc/embedding_maps.lsf`. See README.md for the frozen-only option.
+* Run the leave-one-film-out viewer centering ablation with `python -m eeg2video.centering` or
+  `bsub < src/eeg2video/hpc/centering.lsf`. See README.md for the matched reference and reports.
 * Optional W&B tracking uses `wandb login --verify`, `WANDB_MODE=online|offline|disabled` and
   `wandb sync <offline-run-directory>`. See the cluster setup in README.md.
 * The project uses `pip` for management of packages. This means:

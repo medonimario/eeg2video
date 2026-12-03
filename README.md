@@ -256,3 +256,27 @@ For shared heads, `cosine_gain` is the matching-pair mean cosine minus the mean 
 A positive increase supports greater moment specificity even when the two point clouds overlap. These descriptive
 metrics use the plotted sample. The retrieval report scores all validation viewers. `coordinates.csv` preserves
 recording and moment IDs for every plotted point. Nonlinear maps can distort distances.
+
+### Viewer centering before contrastive training
+
+Run `bsub < src/eeg2video/hpc/centering.lsf` from the repository root after copying the LSF file to the
+cluster. It uses the same venv, dataset paths and optional W&B configuration as the frozen-head job.
+It reads the seed-43 frozen reference `frozen-heads-trainseed43-30514453`, including its selected
+`step-STEP.pt` and report. To repeat using seed 42, set `CENTERING_REFERENCE=frozen-heads-30513254` before
+submitting. The equivalent CLI is `python -m eeg2video.centering --reference RUN --run NEW_NAME`.
+
+Each training or validation EEG window is represented by its cached frozen REVE embedding minus the
+mean of all eligible windows from the same viewer and role across their other available familiar films.
+Every calibration window has equal weight. This models a new viewer with calibration EEG available
+from other movies. A viewer needs at least one such movie. The split, training seed, batch size,
+update count and evaluation cadence are inherited from the reference. Both conditions select their
+own best checkpoint by validation full-film top-1. No additional encoder extraction is needed.
+
+Copy back `$STAGE1_DIR/centering/seed-42/viewer-centered-JOBID/report/`. The primary comparison is
+the full-gallery centered-minus-uncentered top-1 in `paired_differences.csv`, with a 95% validation-group
+bootstrap interval on fixed films. `summary.csv` includes both gallery tests and top-5. `per_film.csv`
+includes full-gallery matched-minus-other cosine using all validation queries and the top-1 gain when
+each film is omitted (film 8 is *A Good Man*). `result.json` includes the proportion of same-viewer
+neighbors among the five closest **other-film** EEG windows in the original 512-dimensional shared space
+(one validation viewer-window per moment, sample seed 42). `calibration.csv` records the source films
+and window counts for each target viewer–film. The report includes training curves and per-film gains.
