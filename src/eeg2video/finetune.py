@@ -22,15 +22,17 @@ from .ridge_control import aligned_results
 from .tracking import log_result, log_step, track
 
 
-def load_windows(root: Path, split: str, data: Data) -> torch.Tensor:
-    """Materialize normalized train and validation EEG windows in CPU memory in feature-row order."""
+def load_windows(root: Path, split: str, data: Data, indices: np.ndarray | None = None) -> torch.Tensor:
+    """Materialize normalized EEG windows in the requested feature-row order."""
     base = root / "base"
     records = {r["recording_id"]: r for r in read_rows(base / "recordings.csv")}
-    values = np.empty((len(data.rows), 64, 400), np.float32)
+    indices = np.arange(len(data.rows)) if indices is None else indices
+    values = np.empty((len(indices), 64, 400), np.float32)
     previous = None
     with np.load(root / "splits" / split / "train_stats.npz") as stats:
         mean, std = stats["mean_uv"], stats["std_uv"]
-    for i, r in enumerate(data.rows):
+    for i, index in enumerate(indices):
+        r = data.rows[index]
         key = r["recording_id"]
         if key != previous:
             path = base / records[key]["eeg_path"]

@@ -20,6 +20,8 @@
   or `python -m eeg2video.ridge_control --runs RUN [RUN ...]`.
 * Tier A fine-tuning runs `python -m eeg2video.finetune` or `bsub < src/eeg2video/hpc/finetune_a.lsf`.
   The Linux LSF wrapper uses `flock` to serialize resumptions. See README.md for checkpoints and outputs.
+* Generate matched validation embedding maps with `python -m eeg2video.embedding_maps --tier-a RUN`
+  or `TIER_A_RUN=RUN bsub < src/eeg2video/hpc/embedding_maps.lsf`. See README.md for the frozen-only option.
 * Optional W&B tracking uses `wandb login --verify`, `WANDB_MODE=online|offline|disabled` and
   `wandb sync <offline-run-directory>`. See the cluster setup in README.md.
 * The project uses `pip` for management of packages. This means:

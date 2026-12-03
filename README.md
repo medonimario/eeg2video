@@ -218,3 +218,41 @@ WANDB_MODE=online wandb sync /actual/shared/path/wandb/offline-run-TIMESTAMP-ID
 Online Tier A resumptions reuse a run ID stored in the experiment directory. Offline resumptions write a separate offline segment per allocation. Sync each printed directory and use the shared `experiment_id` and optimizer-step axis to compare segments. For managed W&B deployments use your organization's `WANDB_BASE_URL` for both login and training.
 
 **Tier A runtime.** The 12-hour LSF request is a wall-time limit. There are 4,400 updates of 64 windows (281,600 training-window presentations), 17 monitoring passes including initialization, and a final selected-checkpoint scoring pass. Each second per optimizer update corresponds to about 1.22 hours across the training schedule. For example, 5 seconds/update gives 6.1 hours of updates, plus evaluation and final scoring. At update 55 the job prints the first measured ETA and writes `report/timing.json`. It refreshes every 55 updates, combining the latest block's seconds/update (including shared checkpoint writes) with the latest measured evaluation time. W&B shows `timing/remaining_training_hours` when enabled. The estimate excludes queue time, completed setup and final scoring. A resumed allocation updates the estimate from its own throughput.
+
+### Embedding maps for a completed contrastive run
+
+On the cluster, update the checkout and copy the LSF wrapper as for Tier A. From the repository root:
+
+```bash
+source /work3/s204684/Thesis/eeg2video/bin/activate
+python -m pip install -r requirements.txt
+mkdir -p outputs errors
+export TIER_A_RUN=tier-a-30546371
+bsub < src/eeg2video/hpc/embedding_maps.lsf
+```
+
+This CPU job reads the Tier A report and its matched Stage 3 reference. Keep both selected checkpoints
+(`best-STEP.pt` and `step-STEP.pt`), the Stage 1/2 caches, and the cached REVE model on the cluster.
+Copy back `$STAGE1_DIR/finetune/tier-a/seed-42/$TIER_A_RUN/embedding-maps-sample-42/`.
+For Stage 3 alone, use `python -m eeg2video.embedding_maps --frozen frozen-heads-trainseed43-30514453`
+in the project environment. Its output is next to that run's report. An explicit `--output PATH` selects a new directory.
+
+Each movie moment contributes one uniformly sampled eligible validation viewer and one video vector.
+Sample seed 42 fixes those pairs across all methods and checkpoints. The training seed comes from the run.
+PCA, t-SNE and UMAP each produce two figures:
+
+- **Native outputs.** Each encoder has its own fitted map. REVE has 512 dimensions and raw V-JEPA-2 has 1,408.
+  Axes and distances are meaningful only within that panel. Tier A adds the tuned REVE representation before its head.
+- **Shared outputs.** Each method fits one map over both modalities and all head states together, using the same axes
+  for initialized heads, trained frozen-encoder heads and optionally Tier A. Video uses the stored training-moment
+  mean and every head output has unit length as in retrieval. The two trained models both start from the matched
+  initialization. Colors identify films, symbols distinguish modalities, and each line joins a matching EEG–video
+  pair at the middle gallery moment of its film. The PCA movement figure follows those points from initialization
+  to each selected model.
+
+Use `alignment.csv` to check the pictures in the original dimensions. Per film, geometry Spearman correlation
+compares the upper triangles of the EEG and video within-modality cosine matrices across matched moments.
+For shared heads, `cosine_gain` is the matching-pair mean cosine minus the mean across all wrong moments in that film.
+A positive increase supports greater moment specificity even when the two point clouds overlap. These descriptive
+metrics use the plotted sample. The retrieval report scores all validation viewers. `coordinates.csv` preserves
+recording and moment IDs for every plotted point. Nonlinear maps can distort distances.

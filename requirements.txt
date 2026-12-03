@@ -12,3 +12,5 @@ scipy==1.17.1
 torch==2.6.0
 transformers==4.57.6
 wandb==0.22.3
+scikit-learn==1.7.2
+umap-learn==0.5.9.post2
