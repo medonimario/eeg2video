@@ -280,3 +280,18 @@ each film is omitted (film 8 is *A Good Man*). `result.json` includes the propor
 neighbors among the five closest **other-film** EEG windows in the original 512-dimensional shared space
 (one validation viewer-window per moment, sample seed 42). `calibration.csv` records the source films
 and window counts for each target viewer–film. The report includes training curves and per-film gains.
+
+### Inference-only centering of a fine-tuned encoder
+
+Copy the LSF wrapper and submit `bsub < src/eeg2video/hpc/inference_centering.lsf` from the repo root.
+The default is the seed-43 Tier A run `tier-a-30546371`. Use `TIER_A_RUN=NAME bsub < src/eeg2video/hpc/inference_centering.lsf`
+for another completed run. The checkpoint and pinned offline REVE cache must be available on the cluster.
+
+Copy back `$STAGE1_DIR/finetune/tier-a/seed-42/NAME/inference-centering/`. Validation EEG is encoded once
+using the report-selected checkpoint. The original heads score each window twice, first as trained and then
+after subtraction of its viewer's mean tuned embedding over eligible windows from other familiar films.
+Read `result.json` for replay differences from the original rankings (zero changes indicates exact agreement).
+Both arms of the paired comparison use the new inference pass. See `paired_differences.csv` for full-film
+and same-quarter top-1 gains with group bootstrap intervals, `summary.csv` for top-5, and
+`per_film.csv` and `centering_by_film.png` for consistency across films. This measures calibration
+of a model trained on uncentered embeddings.

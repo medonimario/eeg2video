@@ -113,6 +113,24 @@ class Data:
             ]
 
 
+def selected_checkpoint(run: Path, data: Data, tuned: bool) -> tuple[dict, dict]:
+    """Load the report-selected state after verifying split and feature provenance."""
+    report = run / "report"
+    config = json.loads((report / "config.json").read_text())
+    step = json.loads((report / "result.json").read_text())["selected_step"]
+    hashes = config["features" if tuned else "feature_hashes"]
+    if (config["inputs"], config["vision_hashes"], hashes) != (
+        data.meta["inputs"],
+        data.vision_hashes,
+        data.feature_hashes,
+    ):
+        raise ValueError(f"Checkpoint inputs differ from the loaded caches: {run}")
+    state = torch.load(run / f"{'best' if tuned else 'step'}-{step}.pt", map_location="cpu", weights_only=True)
+    if state["step"] != step or not np.array_equal(state["visual_mean"].numpy(), data.center):
+        raise ValueError(f"Checkpoint step or visual centering differs: {run}")
+    return config, state
+
+
 class Sampler:
     """Balance film counts and sample unique moments, then one eligible EEG observation per moment."""
 

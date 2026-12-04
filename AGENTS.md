@@ -24,6 +24,8 @@
   or `TIER_A_RUN=RUN bsub < src/eeg2video/hpc/embedding_maps.lsf`. See README.md for the frozen-only option.
 * Run the leave-one-film-out viewer centering ablation with `python -m eeg2video.centering` or
   `bsub < src/eeg2video/hpc/centering.lsf`. See README.md for the matched reference and reports.
+* Run the fixed Tier A inference centering comparison with `python -m eeg2video.inference_centering --tier-a RUN`
+  or `bsub < src/eeg2video/hpc/inference_centering.lsf`.
 * Optional W&B tracking uses `wandb login --verify`, `WANDB_MODE=online|offline|disabled` and
   `wandb sync <offline-run-directory>`. See the cluster setup in README.md.
 * The project uses `pip` for management of packages. This means:

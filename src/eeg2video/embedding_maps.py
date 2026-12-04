@@ -17,7 +17,7 @@ from .audit import write_rows
 from .cache import env_path, model_cache_dir, new_directory
 from .finetune import encode_batch, load_windows
 from .probe import MODEL, REV
-from .retrieval import Data, Heads
+from .retrieval import Data, Heads, selected_checkpoint
 
 
 def sample_rows(data: Data, seed: int) -> np.ndarray:
@@ -46,24 +46,6 @@ def pair_metrics(eeg: np.ndarray, video: np.ndarray, shared: bool) -> dict:
         other = scores[~np.eye(len(x), dtype=bool)].mean()
         metrics.update(matched_cosine=matched, other_cosine=other, cosine_gain=matched - other)
     return metrics
-
-
-def checkpoint(run: Path, data: Data, tuned: bool) -> tuple[dict, dict]:
-    """Load the report-selected state after verifying split and feature provenance."""
-    report = run / "report"
-    config = json.loads((report / "config.json").read_text())
-    step = json.loads((report / "result.json").read_text())["selected_step"]
-    hashes = config["features" if tuned else "feature_hashes"]
-    if (config["inputs"], config["vision_hashes"], hashes) != (
-        data.meta["inputs"],
-        data.vision_hashes,
-        data.feature_hashes,
-    ):
-        raise ValueError(f"Checkpoint inputs differ from the loaded caches: {run}")
-    state = torch.load(run / f"{'best' if tuned else 'step'}-{step}.pt", map_location="cpu", weights_only=True)
-    if state["step"] != step or not np.array_equal(state["visual_mean"].numpy(), data.center):
-        raise ValueError(f"Checkpoint step or visual centering differs: {run}")
-    return config, state
 
 
 def map_report(output: Path, pairs: dict, native: dict, records: list[dict], seed: int) -> None:
@@ -177,7 +159,7 @@ def run_maps(root: Path, args: argparse.Namespace) -> Path:
     frozen = root / "stage3" / args.split / reference
     destination = args.output or (tier or frozen) / f"embedding-maps-sample-{args.sample_seed}"
     with new_directory(destination) as out:
-        config, state = checkpoint(frozen, data, False)
+        config, state = selected_checkpoint(frozen, data, False)
         torch.manual_seed(config["seed"])
         heads = Heads().eval()
         x, v = data.eeg[idx], data.video
@@ -203,7 +185,7 @@ def run_maps(root: Path, args: argparse.Namespace) -> Path:
         if tier:
             from transformers import AutoModel
 
-            config_t, state = checkpoint(tier, data, True)
+            config_t, state = selected_checkpoint(tier, data, True)
             if config_t["seed"] != config["seed"]:
                 raise ValueError("Use a frozen reference with the same head initialization seed")
             encoder = (

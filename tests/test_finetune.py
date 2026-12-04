@@ -108,3 +108,14 @@ def test_tier_a_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         for name, value in a[key].items():
             torch.testing.assert_close(value, b[key][name], atol=0, rtol=0)
     assert not torch.equal(a["encoder"]["proj.weight"], load().proj.weight)
+    from eeg2video.inference_centering import run
+
+    output = run(tmp_path, "seed-42", "continuous", "cpu")
+    status = json.loads((output / "result.json").read_text())
+    assert status["selected_step"] == 56
+    assert all(check["rank_changes"] == 0 for check in status["uncentered_replay"].values())
+    assert all(
+        row["role"] == "val" and row["target_film"] != row["calibration_films"]
+        for row in read_rows(output / "calibration.csv")
+    )
+    assert len(read_rows(output / "summary.csv")) == 4
